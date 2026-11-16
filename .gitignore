@@ -1,0 +1,18 @@
+# veri ve kayitlar
+data/
+# python
+.venv/
+__pycache__/
+*.pyc
+# model agirliklari ve ultralytics ciktilari
+*.pt
+*.onnx
+*.engine
+runs/
+# go derleme ciktilari
+bin/
+# diger
+*.log
+.env
+.idea/
+.vscode/
