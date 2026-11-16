@@ -1,0 +1,7 @@
+carla==0.9.16
+ultralytics
+numpy
+opencv-python
+pillow
+grpcio
+grpcio-tools
