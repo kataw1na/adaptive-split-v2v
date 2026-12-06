@@ -122,6 +122,8 @@ def spawn_vehicles(world, cmap, n, route, rng, keep_clear):
     pts = [p for p in cmap.get_spawn_points()
            if all(p.location.distance(k) > 15.0 for k in keep_clear)]
     pts.sort(key=lambda p: min(p.location.distance(s) for s in samples))
+    pts = pts[:n * 2]
+    rng.shuffle(pts)    
     vehicles = []
     for p in pts:
         if len(vehicles) >= n:
