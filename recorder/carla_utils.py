@@ -10,7 +10,7 @@ LAYERS = [
 ]
 
 
-def connect(host="localhost", port=2000, timeout=120.0, wait_s=120):
+def connect(host="localhost", port=2000, timeout=120.0, wait_s=300):
     """Sunucu hazir olana kadar bekler, sonra baglanir."""
     client = carla.Client(host, port)
     client.set_timeout(5.0)
