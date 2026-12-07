@@ -16,3 +16,5 @@ bin/
 .env
 .idea/
 .vscode/
+experiments/runs/
+experiments/out/

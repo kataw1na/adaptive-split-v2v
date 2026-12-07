@@ -1,0 +1,98 @@
+syntax = "proto3";
+
+package split;
+
+option go_package = "bitirme/proto/splitpb;splitpb";
+
+// Tespit kutusu (kare koordinatlarinda, piksel)
+message Box {
+  string cls = 1;   // person / vehicle / cycle
+  float score = 2;
+  float x1 = 3;
+  float y1 = 4;
+  float x2 = 5;
+  float y2 = 6;
+}
+
+// Aday kirpinti: hafif modelin emin olmadigi bir tespitin etrafindaki bolge
+message Crop {
+  int32 x1 = 1;
+  int32 y1 = 2;
+  int32 x2 = 3;
+  int32 y2 = 4;
+  bytes jpeg = 5;
+  Box cand = 6;     // hafif modelin kutusu (MEC'te dogrulama icin)
+}
+
+message NextRequest {}
+
+// Arac Python servisi -> Go proxy: bir kare icin hafif modelin sonucu ve adaylar
+message FrameInfo {
+  bool end = 1;
+  string rec = 2;
+  int32 frame = 3;
+  double sim_time = 4;
+  bool in_tunnel = 5;
+  double ego_x = 6;
+  double ego_y = 7;
+  int32 width = 8;
+  int32 height = 9;
+  repeated Box local = 10;        // hafif model, conf >= 0.001
+  repeated Crop candidates = 11;  // skora gore azalan sirada
+  double t_light_ms = 12;
+  double t_prep_ms = 13;          // kirpinti hazirlama suresi
+}
+
+message EncodeRequest {
+  float scale = 1;
+  int32 quality = 2;
+}
+
+message Payload {
+  bytes jpeg = 1;
+  double t_encode_ms = 2;
+}
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  FULL = 1;    // M1: tam kare JPEG
+  CROPS = 2;   // M2: kirpintilar
+}
+
+message OffloadRequest {
+  string rec = 1;
+  int32 frame = 2;
+  Mode mode = 3;
+  bytes jpeg = 4;          // FULL
+  float scale = 5;         // FULL: gonderilen karenin olcegi
+  repeated Crop crops = 6; // CROPS
+}
+
+message CropResult {
+  bool found = 1;
+  Box box = 2;
+}
+
+message OffloadReply {
+  repeated Box boxes = 1;                // FULL
+  repeated CropResult crop_results = 2;  // CROPS, istekteki sirayla
+  double t_heavy_ms = 3;                 // Python agir modelin suresi
+  double t_mec_ms = 4;                   // Go MEC alicisinin toplam suresi
+}
+
+// Aracta: Python (VPI + hafif model). Go proxy cagirir.
+service Vehicle {
+  rpc Reset(NextRequest) returns (FrameInfo);   // akisi bastan baslatir
+  rpc Next(NextRequest) returns (FrameInfo);
+  rpc EncodeFull(EncodeRequest) returns (Payload);
+}
+
+// MEC'te: Python (agir model). Go MEC alicisi cagirir.
+service Heavy {
+  rpc Detect(OffloadRequest) returns (OffloadReply);
+}
+
+// MEC'in aga acik yuzu: Go. Go proxy cagirir.
+service Mec {
+  rpc Offload(OffloadRequest) returns (OffloadReply);
+}
