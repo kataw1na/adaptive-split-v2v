@@ -86,22 +86,36 @@ def main():
     comps = {c: col(c).mean() for c in ("t_next_ms", "t_light_ms", "t_prep_ms", "t_encode_ms",
                                         "t_rpc_ms", "t_heavy_ms", "t_mec_ms")}
 
+    has = rows[0].keys()
+    tout = np.mean([r["timeout"] == "true" for r in rows]) * 100 if "timeout" in has else 0.0
+    switches = 0
+    if "level" in has:
+        levels = [int(r["level"]) for r in rows if int(r["level"]) >= 0]
+        switches = sum(1 for a, b in zip(levels, levels[1:]) if a != b)
+    dist = defaultdict(int)
+    for r in rows:
+        pl = r.get("plan", r["mode"])
+        dist["m2" if pl.startswith("m2") else pl] += 1
+
     print(f"== {run.stem}: {len(rows)} kare")
     print(f"  KB/kare {kb:.2f} | e2e ort {e2e.mean():.1f} ms, p95 {np.percentile(e2e, 95):.1f} ms"
           f" | ihlal %{miss:.1f}")
     print("  bilesenler (ort ms): " + ", ".join(f"{k[2:-3]} {v:.1f}" for k, v in comps.items()))
     print(f"  mAP@0.5: hepsi {m_all:.3f}, tunel {m_tun:.3f}")
+    print(f"  zaman asimi %{tout:.1f}, mod gecisi {switches}, plan dagilimi: "
+          + ", ".join(f"{k} {100 * v / len(rows):.0f}%" for k, v in sorted(dist.items())))
 
-    summ = run.parent / "summary.csv"
+    summ = run.parent / "summary_faz4.csv"
     new = not summ.exists()
     with open(summ, "a", newline="") as f:
         w = csv.writer(f)
         if new:
             w.writerow(["run", "frames", "kb_per_frame", "e2e_mean", "e2e_p95", "miss_pct",
-                        "map_all", "map_tunnel", *comps.keys()])
+                        "map_all", "map_tunnel", "timeout_pct", "switches", *comps.keys()])
         w.writerow([run.stem, len(rows), round(kb, 3), round(e2e.mean(), 2),
                     round(np.percentile(e2e, 95), 2), round(miss, 2), round(m_all, 4),
-                    round(m_tun, 4), *(round(v, 2) for v in comps.values())])
+                    round(m_tun, 4), round(tout, 2), switches,
+                    *(round(v, 2) for v in comps.values())])
 
 
 if __name__ == "__main__":
