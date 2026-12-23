@@ -117,6 +117,7 @@ type plan struct {
 	point *m1Point
 	crops []*pb.Crop
 	pred  float64
+	p     *path // gonderimin yapilacagi yol
 }
 
 func main() {
@@ -133,6 +134,8 @@ func main() {
 	probeEvery := flag.Int("probe-every", 5, "cevrimdisiyken kac karede bir yoklama")
 	outDir := flag.String("out", "experiments/runs", "log klasoru")
 	name := flag.String("name", "", "calisma adi (bos: mod ve ayardan)")
+	relayAddr := flag.String("relay", "", "V2V relay servisi (bos: relay kapali), or. 10.20.0.2:50070")
+	beaconAddr := flag.String("beacon", "10.20.0.1:50080", "relay beacon'larinin dinlenecegi adres")
 	flag.Parse()
 
 	fixedM1 := &m1Point{fmt.Sprintf("m1_s%g_q%d", *scale, *quality), float32(*scale),
@@ -150,6 +153,9 @@ func main() {
 	if *mode != "auto" && *mode != "m1" && *mode != "m2" && *mode != "m3" {
 		log.Fatalf("bilinmeyen mod: %s", *mode)
 	}
+	if *relayAddr != "" && *mode != "auto" {
+		log.Fatal("-relay yalnizca -mode auto ile")
+	}
 
 	var trace []netCond
 	var emu *emulator
@@ -161,7 +167,7 @@ func main() {
 		if trace, err = loadTrace(*tracePath); err != nil {
 			log.Fatal(err)
 		}
-		emu = &emulator{}
+		emu = &emulator{relay: *relayAddr != ""}
 		log.Printf("trace: %s (%d kare)", *tracePath, len(trace))
 	}
 	applyNet := func(k int) netCond {
@@ -195,7 +201,9 @@ func main() {
 	w.Write([]string{"rec", "frame", "sim_time", "in_tunnel", "mode", "plan", "level", "bytes",
 		"n_conf", "n_crops", "t_next_ms", "t_light_ms", "t_prep_ms", "t_encode_ms", "t_rpc_ms",
 		"t_heavy_ms", "t_mec_ms", "t_e2e_ms", "miss", "timeout", "offline", "bw_est_mbit",
-		"rtt_est_ms", "pred_ms", "net_up_mbit", "net_delay_ms", "net_loss_pct"})
+		"rtt_est_ms", "pred_ms", "net_up_mbit", "net_delay_ms", "net_loss_pct",
+		"path", "relay_ok", "beacon_up_mbit", "r_bw_est_mbit", "r_rtt_est_ms", "r_offline",
+		"net_sl_mbit", "net_r_up_mbit"})
 	jf, err := os.Create(base + ".jsonl")
 	if err != nil {
 		log.Fatal(err)
@@ -205,6 +213,20 @@ func main() {
 	est := newEstimator()
 	dec := &decider{est: est, m1: defaultM1Points(), D: *deadline}
 	dec.cur = dec.m2Level()
+	direct := &path{name: "direct", mc: mc, est: est, dec: dec}
+	paths := []*path{direct}
+	var rp *path
+	var brx *beaconRx
+	if *relayAddr != "" {
+		re := newEstimator()
+		rd := &decider{est: re, m1: defaultM1Points(), D: *deadline}
+		rd.cur = rd.m3Level()
+		rp = &path{name: "relay", mc: newMecConn(*relayAddr), est: re, dec: rd, relay: true}
+		paths = append(paths, rp)
+		brx = listenBeacons(*beaconAddr)
+		log.Printf("relay acik: %s, beacon %s", *relayAddr, *beaconAddr)
+	}
+	relayOffAt := 0 // relay yolunun cevrimdisi oldugu kare
 	budget := time.Duration(*deadline * float64(time.Millisecond))
 
 	ticker := time.NewTicker(time.Duration(float64(time.Second) / *fps))
@@ -243,31 +265,67 @@ func main() {
 		}
 		msgBytes := msgHeader + detBytes*nConf
 		dec.msg = msgBytes
+		if rp != nil {
+			rp.dec.msg = msgBytes
+		}
 
 		// --- karar ---------------------------------------------------------
 		est.tick()
 		wasOffline := est.offline
-		pl := plan{kind: 3, name: "m3", level: -1, pred: ms(time.Since(t0))}
-		switch {
-		case est.offline:
-			pl.name = "m3_offline"
-			if *mode == "auto" {
-				dec.choose(pl.pred, nil) // seviyeyi M3'e ceker
-				pl.level = dec.m3Level()
+		var bc beacon
+		relayOK := false
+		if rp != nil {
+			rp.est.tick()
+			bc, relayOK = brx.get()
+			if relayOK && rp.est.offline && k-relayOffAt >= *probeEvery {
+				// Beacon taze ve relay MEC'e erisiyor: relay yolunu temkinli yeniden ac
+				rp.est.recovered(math.Max(bc.RttMs, rp.est.rtt))
+				rp.mc.reset()
+				rp.dec.cur = rp.dec.m2Level()
 			}
+			if relayOK {
+				capRelay(rp.est, bc)
+			}
+		}
+		pl := plan{kind: 3, name: "m3", level: -1, pred: ms(time.Since(t0)), p: direct}
+		switch {
 		case *mode == "auto":
 			sizes := make([]int, len(info.Candidates))
 			for i, c := range info.Candidates {
 				sizes[i] = len(c.Jpeg)
 			}
-			ch := dec.choose(ms(time.Since(t0)), sizes)
-			pl.level, pl.pred = ch.level, ch.pred
-			switch {
-			case ch.level < dec.m2Level():
-				pl.kind, pl.point, pl.name = 1, dec.m1[ch.level], dec.m1[ch.level].name
-			case ch.level == dec.m2Level():
-				pl.kind, pl.crops, pl.name = 2, info.Candidates[:ch.n], fmt.Sprintf("m2_n%d", ch.n)
+			// Her kullanilabilir yol icin bütceye sigan en iyi nokta; en yuksek mAP'li
+			// (en dusuk seviye) kazanir, esitlikte dogrudan yol.
+			var best *path
+			var bch choice
+			for _, p := range paths {
+				usable := !p.est.offline && (!p.relay || relayOK)
+				if !usable {
+					p.dec.cur, p.dec.upCnt = p.dec.m3Level(), 0
+					continue
+				}
+				ch := p.dec.choose(ms(time.Since(t0)), sizes)
+				if best == nil || ch.level < bch.level {
+					best, bch = p, ch
+				}
 			}
+			if best == nil {
+				pl.name, pl.level = "m3_offline", dec.m3Level()
+				break
+			}
+			pl.p, pl.level, pl.pred = best, bch.level, bch.pred
+			switch {
+			case bch.level < best.dec.m2Level():
+				pl.kind, pl.point, pl.name = 1, best.dec.m1[bch.level], best.dec.m1[bch.level].name
+			case bch.level == best.dec.m2Level():
+				pl.kind, pl.crops, pl.name = 2, info.Candidates[:bch.n], fmt.Sprintf("m2_n%d", bch.n)
+			}
+			if best.relay {
+				pl.name = "r_" + pl.name
+				pl.level += 10 // yol degisimi de mod gecisi sayilsin
+			}
+		case est.offline:
+			pl.name = "m3_offline"
 		case *mode == "m1":
 			pl.kind, pl.point, pl.name = 1, fixedM1, fixedM1.name
 		case *mode == "m2":
@@ -303,14 +361,14 @@ func main() {
 				pl.point.estB = ewma(pl.point.estB, float64(sent))
 			}
 			t1 := time.Now()
-			rep, err := mc.cli.Offload(ctx, &pb.OffloadRequest{Rec: info.Rec, Frame: info.Frame,
+			rep, err := pl.p.mc.cli.Offload(ctx, &pb.OffloadRequest{Rec: info.Rec, Frame: info.Frame,
 				Mode: pb.Mode_FULL, Jpeg: payload.Jpeg, Scale: pl.point.scale})
 			tRPC = ms(time.Since(t1))
 			if err != nil {
 				timeout = true
 			} else {
 				tHeavy, tMec = rep.THeavyMs, rep.TMecMs
-				est.observe(sent, tRPC-tMec, tHeavy, true, 0)
+				pl.p.est.observe(sent, tRPC-tMec, tHeavy, true, 0)
 				out.Mode = "m1"
 				for _, b := range rep.Boxes {
 					out.Full = append(out.Full, box(b))
@@ -323,14 +381,14 @@ func main() {
 			}
 			if nCrops > 0 {
 				t1 := time.Now()
-				rep, err := mc.cli.Offload(ctx, &pb.OffloadRequest{Rec: info.Rec,
+				rep, err := pl.p.mc.cli.Offload(ctx, &pb.OffloadRequest{Rec: info.Rec,
 					Frame: info.Frame, Mode: pb.Mode_CROPS, Crops: pl.crops})
 				tRPC = ms(time.Since(t1))
 				if err != nil {
 					timeout = true
 				} else {
 					tHeavy, tMec = rep.THeavyMs, rep.TMecMs
-					est.observe(sent, tRPC-tMec, tHeavy, false, nCrops)
+					pl.p.est.observe(sent, tRPC-tMec, tHeavy, false, nCrops)
 					out.Mode = "m2"
 					for i, cr := range rep.CropResults {
 						co := cropOut{Cand: box(pl.crops[i].Cand), Found: cr.Found}
@@ -346,7 +404,7 @@ func main() {
 		// Kare yerel sonucla burada kapanir; mesaj sonucu beklemez ama agi olcer
 		// (RTT, kopma tespiti). Mesajin hatasi kare ihlali sayilmaz.
 		e2eLocal := -1.0
-		if !est.offline && (pl.kind == 3 || (pl.kind == 2 && nCrops == 0)) {
+		if !est.offline && pl.p == direct && (pl.kind == 3 || (pl.kind == 2 && nCrops == 0)) {
 			e2eLocal = ms(time.Since(t0))
 			t1 := time.Now()
 			rep, err := mc.cli.Offload(ctx, &pb.OffloadRequest{Rec: info.Rec, Frame: info.Frame})
@@ -362,10 +420,15 @@ func main() {
 		cancel()
 		if timeout {
 			timeouts++
-			est.fail()
-		}
-		if est.offline && (timeout || e2eLocal >= 0) && !wasOffline {
-			mc.reset() // takilan baglantiyi birak
+			pl.p.est.fail()
+			if pl.p.est.offline {
+				pl.p.mc.reset() // takilan baglantiyi birak
+				if pl.p.relay {
+					relayOffAt = k
+				}
+			}
+		} else if e2eLocal >= 0 && est.offline && !wasOffline {
+			mc.reset()
 		}
 
 		e2e := ms(time.Since(t0))
@@ -385,7 +448,10 @@ func main() {
 			f2(info.TLightMs), f2(info.TPrepMs), f2(tEnc), f2(tRPC), f2(tHeavy), f2(tMec),
 			f2(e2e), strconv.FormatBool(miss), strconv.FormatBool(timeout),
 			strconv.FormatBool(est.offline), f2(est.mbit()), f2(est.rtt), f2(pl.pred),
-			f2(cond.up), f2(cond.delay), f2(cond.loss)})
+			f2(cond.up), f2(cond.delay), f2(cond.loss),
+			pl.p.name, strconv.FormatBool(relayOK), f2(bc.UpMbit), f2(relayMbit(rp)),
+			f2(relayRtt(rp)), strconv.FormatBool(rp != nil && rp.est.offline),
+			f2(cond.sl), f2(cond.rUp)})
 		if err := enc.Encode(out); err != nil {
 			log.Fatal(err)
 		}
@@ -428,4 +494,18 @@ func main() {
 		"zaman asimi %d, mesaj hatasi %d, mod gecisi %d (D=%.0f ms)\n",
 		*name, n, float64(totalBytes)/float64(n)/1000, sum/float64(n), p95,
 		100*float64(misses)/float64(n), timeouts, msgFails, switches, *deadline)
+}
+
+func relayMbit(p *path) float64 {
+	if p == nil {
+		return 0
+	}
+	return p.est.mbit()
+}
+
+func relayRtt(p *path) float64 {
+	if p == nil {
+		return 0
+	}
+	return p.est.rtt
 }

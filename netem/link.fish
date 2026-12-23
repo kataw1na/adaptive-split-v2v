@@ -5,6 +5,11 @@
 if test "$argv[1]" = off
     tc qdisc del dev veth-ego root 2>/dev/null
     ip netns exec mec tc qdisc del dev veth-mec root 2>/dev/null
+    # Faz 6 relay baglantilari (varsa)
+    tc qdisc del dev veth-sl root 2>/dev/null
+    ip netns exec relay tc qdisc del dev veth-slr root 2>/dev/null
+    ip netns exec relay tc qdisc del dev veth-ru root 2>/dev/null
+    ip netns exec mec tc qdisc del dev veth-rm root 2>/dev/null
     echo "kosullar kaldirildi"
     exit 0
 end

@@ -95,7 +95,9 @@ def main():
     dist = defaultdict(int)
     for r in rows:
         pl = r.get("plan", r["mode"])
-        dist["m2" if pl.startswith("m2") else pl] += 1
+        pre = "r_" if pl.startswith("r_") else ""  # relay yolu
+        b = pl[len(pre):]
+        dist[pre + ("m2" if b.startswith("m2") else b)] += 1
 
     print(f"== {run.stem}: {len(rows)} kare")
     print(f"  KB/kare {kb:.2f} | e2e ort {e2e.mean():.1f} ms, p95 {np.percentile(e2e, 95):.1f} ms"
