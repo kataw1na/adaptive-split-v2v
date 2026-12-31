@@ -35,6 +35,8 @@ type beaconRx struct {
 	n    int
 }
 
+const sidelinkRtt = 10.0 // ms, sidelink gidis-donus baslangic tahmini (sonra mesajlarla olculur)
+
 const beaconMaxAge = 300 * time.Millisecond // bundan eski beacon: relay erisilemez
 
 func listenBeacons(addr string) *beaconRx {

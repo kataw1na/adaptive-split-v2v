@@ -134,9 +134,11 @@ func main() {
 	probeEvery := flag.Int("probe-every", 5, "cevrimdisiyken kac karede bir yoklama")
 	outDir := flag.String("out", "experiments/runs", "log klasoru")
 	name := flag.String("name", "", "calisma adi (bos: mod ve ayardan)")
+	hyst := flag.Float64("hyst", hystMargin, "yukari gecis icin ek pay, histerezis (ms)")
 	relayAddr := flag.String("relay", "", "V2V relay servisi (bos: relay kapali), or. 10.20.0.2:50070")
 	beaconAddr := flag.String("beacon", "10.20.0.1:50080", "relay beacon'larinin dinlenecegi adres")
 	flag.Parse()
+	hystMargin = *hyst
 
 	fixedM1 := &m1Point{fmt.Sprintf("m1_s%g_q%d", *scale, *quality), float32(*scale),
 		int32(*quality), 0}
@@ -271,7 +273,6 @@ func main() {
 
 		// --- karar ---------------------------------------------------------
 		est.tick()
-		wasOffline := est.offline
 		var bc beacon
 		relayOK := false
 		if rp != nil {
@@ -279,7 +280,7 @@ func main() {
 			bc, relayOK = brx.get()
 			if relayOK && rp.est.offline && k-relayOffAt >= *probeEvery {
 				// Beacon taze ve relay MEC'e erisiyor: relay yolunu temkinli yeniden ac
-				rp.est.recovered(math.Max(bc.RttMs, rp.est.rtt))
+				rp.est.recovered(bc.RttMs + sidelinkRtt)
 				rp.mc.reset()
 				rp.dec.cur = rp.dec.m2Level()
 			}
@@ -404,22 +405,27 @@ func main() {
 		// Kare yerel sonucla burada kapanir; mesaj sonucu beklemez ama agi olcer
 		// (RTT, kopma tespiti). Mesajin hatasi kare ihlali sayilmaz.
 		e2eLocal := -1.0
-		if !est.offline && pl.p == direct && (pl.kind == 3 || (pl.kind == 2 && nCrops == 0)) {
+		// Relay yolunda da gonderilir: yoksa yuksek bir RTT tahmini hic duzelmez ve
+		// relay yolu M3'te kilitli kalir (Faz 7a'da gorulen hata).
+		msgFailed := false
+		if !pl.p.est.offline && (pl.kind == 3 || (pl.kind == 2 && nCrops == 0)) {
 			e2eLocal = ms(time.Since(t0))
 			t1 := time.Now()
-			rep, err := mc.cli.Offload(ctx, &pb.OffloadRequest{Rec: info.Rec, Frame: info.Frame})
+			rep, err := pl.p.mc.cli.Offload(ctx, &pb.OffloadRequest{Rec: info.Rec, Frame: info.Frame})
 			tRPC = ms(time.Since(t1))
 			if err != nil {
 				msgFails++
-				est.fail()
+				msgFailed = true
 			} else {
 				tMec = rep.TMecMs
-				est.observe(msgBytes, tRPC-tMec, 0, false, 0)
+				pl.p.est.observe(msgBytes, tRPC-tMec, 0, false, 0)
 			}
 		}
 		cancel()
 		if timeout {
 			timeouts++
+		}
+		if timeout || msgFailed {
 			pl.p.est.fail()
 			if pl.p.est.offline {
 				pl.p.mc.reset() // takilan baglantiyi birak
@@ -427,8 +433,6 @@ func main() {
 					relayOffAt = k
 				}
 			}
-		} else if e2eLocal >= 0 && est.offline && !wasOffline {
-			mc.reset()
 		}
 
 		e2e := ms(time.Since(t0))

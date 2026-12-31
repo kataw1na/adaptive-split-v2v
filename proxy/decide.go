@@ -9,7 +9,6 @@ const (
 	alpha       = 0.3  // EWMA katsayisi
 	zDrop       = -2.5 // bu Z-skorunun altindaki bant olcumu "ani dusus" sayilir
 	margin      = 5.0  // ms, her tahmine eklenen guvenlik payi
-	hystMargin  = 10.0 // ms, yukari gecis icin ek pay (histerezis)
 	upHold      = 3    // yukari gecis icin ust uste uygun kare sayisi
 	sizeSafety  = 1.1  // M1 boyut tahminine pay
 	encodeMs    = 1.5  // M1 JPEG kodlama (Faz 3 olcumu 0,7-1,3 ms)
@@ -22,6 +21,10 @@ const (
 	minTxMs     = 2.0  // bant olcumu icin en kisa iletim suresi (ms), altinda olcum gurultu
 	probeRttMax = 40.0 // ms, yoklamada bundan yuksek RTT "henuz geri gelmedi" sayilir
 )
+
+// Yukari gecis icin ek pay (ms, histerezis). Faz 7a duyarlilik analizinde 0 ms, 5 ve
+// 10 ms'den iyi cikti; ust uste upHold kare kurali duruyor. -hyst ile degisir.
+var hystMargin = 0.0
 
 func ewma(old, sample float64) float64 { return (1-alpha)*old + alpha*sample }
 
