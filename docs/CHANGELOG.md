@@ -137,7 +137,6 @@ RTT tahmini yüksek kalan iki tekrarda relay seçiliyor ama karelerin çoğu `r_
 
 **Grafikler:** `experiments/plots.py` → `docs/figs/` (bant_taramasi, tunel_karsilastirma, histerezis; PNG + PDF).
 
-**Kaldığımız yer (30.12):** deneyler bitti. Sırada rapor taslağı. Rapor şablonu olup olmadığı belli değil, cevap gelmezse öneri raporunun düzeni kullanılacak.
 
 ---
 
@@ -234,8 +233,6 @@ Relay açık plan dağılımı: ½ q70 %22, tam q30 %23, m2 %7, m3 %4, çevrimd�
 4. **4.4 Deneyler:** sabit modlar vs adaptif, bant taraması ve tünel geçişi.
 
 **Karar: Docker yerine ağ ad alanı (network namespace).** Docker konteynerleri ağ yalıtımını zaten ağ ad alanıyla yapıyor. Netem aynı çekirdek mekanizmasıyla çalışıyor, ölçülen ağ davranışı aynı. Ad alanı daha hafif, GPU erişimi ek ayar gerektirmiyor, kurulum birkaç satır. Raporda "her düğüm ayrı ağ ad alanında" diye anlatılır, Docker ile paketleme ileri çalışma.
-
-**Takvim (17.12):** Proje teslimi 4–15 Ocak, finaller 4 Ocak'ta başlıyor. Asıl iş 3 Ocak'a kadar biter, hedef teslim 10–12 Ocak. Ayrıntı: `gelistirme-plani.md`.
 
 ### 4.1 Ağ düzeni (18.12.2026)
 
